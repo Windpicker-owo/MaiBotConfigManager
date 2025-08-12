@@ -13,9 +13,54 @@ class ConfigManager:
         
         self.config_data = None
         self.current_file = None
+        self.last_file_path = self.load_last_file_path()
         
         self.create_widgets()
-        self.load_default_config()
+        if self.last_file_path and os.path.exists(self.last_file_path):
+            self.open_file(self.last_file_path)
+        else:
+            self.load_default_config()
+            
+        # 绑定关闭事件
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+        
+    def load_last_file_path(self):
+        """加载上次打开的文件路径"""
+        config_dir = os.path.join(os.path.expanduser("~"), ".maibot")
+        config_file = os.path.join(config_dir, "config_manager.conf")
+        try:
+            if os.path.exists(config_file):
+                with open(config_file, "r", encoding="utf-8") as f:
+                    return f.read().strip()
+        except Exception:
+            pass
+        return None
+        
+    def save_last_file_path(self):
+        """保存最后打开的文件路径"""
+        if self.current_file:
+            config_dir = os.path.join(os.path.expanduser("~"), ".maibot")
+            os.makedirs(config_dir, exist_ok=True)
+            config_file = os.path.join(config_dir, "config_manager.conf")
+            try:
+                with open(config_file, "w", encoding="utf-8") as f:
+                    f.write(self.current_file)
+            except Exception:
+                pass
+    
+    def on_closing(self):
+        """处理窗口关闭事件"""
+        if self.is_modified():
+            if messagebox.askyesnocancel("保存更改", "是否保存更改？"):
+                self.save_file()
+                self.save_last_file_path()
+                self.root.destroy()
+            elif messagebox.askyesnocancel("保存更改", "是否不保存直接退出？") is True:
+                self.save_last_file_path()
+                self.root.destroy()
+        else:
+            self.save_last_file_path()
+            self.root.destroy()
     
     def create_widgets(self):
         # Menu bar
@@ -60,6 +105,9 @@ class ConfigManager:
         self.api_tree.heading("name", text="名称")
         self.api_tree.heading("base_url", text="基础URL")
         self.api_tree.heading("client_type", text="客户端类型")
+        # 配置错误标签样式
+        self.api_tree.tag_configure('error', foreground='red')
+        self.api_tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
         self.api_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.api_tree.bind("<Double-1>", lambda e: self.edit_api_provider())
         
@@ -79,6 +127,9 @@ class ConfigManager:
         self.models_tree.heading("provider", text="提供商")
         self.models_tree.heading("price_in", text="输入价格")
         self.models_tree.heading("price_out", text="输出价格")
+        # 配置错误标签样式
+        self.models_tree.tag_configure('error', foreground='red')
+        self.models_tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
         self.models_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.models_tree.bind("<Double-1>", lambda e: self.edit_model())
         
@@ -97,6 +148,9 @@ class ConfigManager:
         self.tasks_tree.heading("models", text="模型列表")
         self.tasks_tree.heading("temperature", text="温度")
         self.tasks_tree.heading("max_tokens", text="最大Token数")
+        # 配置错误标签样式
+        self.tasks_tree.tag_configure('error', foreground='red')
+        self.tasks_tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
         self.tasks_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.tasks_tree.bind("<Double-1>", lambda e: self.edit_task())
         
@@ -116,11 +170,12 @@ class ConfigManager:
         self.current_file = None
         self.update_ui()
     
-    def open_file(self):
-        file_path = filedialog.askopenfilename(
-            filetypes=[("TOML files", "*.toml"), ("All files", "*.*")],
-            initialdir=os.getcwd()
-        )
+    def open_file(self, file_path=None):
+        if file_path is None:
+            file_path = filedialog.askopenfilename(
+                filetypes=[("TOML files", "*.toml"), ("All files", "*.*")],
+                initialdir=os.path.dirname(self.current_file) if self.current_file else os.getcwd()
+            )
         if file_path:
             try:
                 with open(file_path, "rb") as f:
@@ -149,6 +204,11 @@ class ConfigManager:
         if not self.current_file:
             self.save_as_file()
             return
+        
+        # 在保存前验证配置
+        if not self.validate_config():
+            if not messagebox.askyesno("配置验证", "配置中存在问题，是否仍然保存？"):
+                return
         
         try:
             with open(self.current_file, "wb") as f:
@@ -203,34 +263,162 @@ class ConfigManager:
         except Exception:
             return True
 
+    def validate_config(self):
+        """验证配置的合法性并高亮问题项"""
+        # 清除所有已有的标签
+        for tree in [self.api_tree, self.models_tree, self.tasks_tree]:
+            tree.tag_configure('error', foreground='red')
+            tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
+            for item in tree.get_children():
+                tree.item(item, tags=())
+        
+        # 获取所有提供商名称和详细信息
+        provider_info = {p["name"]: p for p in self.config_data.get("api_providers", [])}
+        provider_names = set(provider_info.keys())
+        
+        # 获取所有模型名称和详细信息
+        model_info = {m["name"]: m for m in self.config_data.get("models", [])}
+        
+        errors = []
+        problematic_items = {
+            'providers': {},  # 存储有问题的提供商及其错误字段
+            'models': {},     # 存储有问题的模型及其错误字段
+            'tasks': {}       # 存储有问题的任务及其错误字段
+        }
+        
+        # 验证提供商配置
+        for provider in self.config_data.get("api_providers", []):
+            name = provider.get("name", "")
+            if not name:
+                continue  # 跳过没有名称的提供商
+            
+            error_fields = []
+            if not provider.get("base_url"):
+                error_fields.append(1)  # base_url列索引
+            if not provider.get("api_key"):
+                error_fields.append(2)  # api_key列索引
+                
+            if error_fields:
+                problematic_items['providers'][name] = error_fields
+                errors.append(f"提供商 '{name}' 缺少必要配置")
+        
+        # 验证模型配置
+        for model in self.config_data.get("models", []):
+            name = model.get("name", "")
+            if not name:
+                continue
+                
+            error_fields = []
+            if not model.get("model_identifier"):
+                error_fields.append(1)  # model_identifier列索引
+            
+            provider = model.get("api_provider")
+            if not provider or provider not in provider_names:
+                error_fields.append(2)  # provider列索引
+                errors.append(f"模型 '{name}' 使用了不存在的提供商 '{provider}'")
+            
+            if error_fields:
+                problematic_items['models'][name] = error_fields
+        
+        # 验证任务配置
+        for task_name, task_config in self.config_data.get("model_task_config", {}).items():
+            error_fields = []
+            model_list = task_config.get("model_list", [])
+            if isinstance(model_list, str):
+                model_list = [m.strip() for m in model_list.split(",")]
+            
+            # 检查模型列表
+            invalid_models = []
+            for model_name in model_list:
+                if model_name not in model_info:
+                    invalid_models.append(model_name)
+            
+            if invalid_models:
+                error_fields.append(1)  # models列索引
+                errors.append(f"任务 '{task_name}' 使用了不存在的模型: {', '.join(invalid_models)}")
+            
+            # 检查temperature值
+            temp = task_config.get("temperature")
+            if temp is not None and not isinstance(temp, (int, float)):
+                error_fields.append(2)  # temperature列索引
+                errors.append(f"任务 '{task_name}' 的temperature值必须是数字")
+            
+            # 检查max_tokens值
+            tokens = task_config.get("max_tokens")
+            if tokens is not None and (not isinstance(tokens, int) or tokens < 1 or tokens > 8000):
+                error_fields.append(3)  # max_tokens列索引
+                errors.append(f"任务 '{task_name}' 的max_tokens值无效 (应在1-8000之间)")
+            
+            if error_fields:
+                problematic_items['tasks'][task_name] = error_fields
+        
+        # 高亮有问题的项目
+        for item in self.api_tree.get_children():
+            provider_name = self.api_tree.item(item)['values'][0]
+            if provider_name in problematic_items['providers']:
+                error_fields = problematic_items['providers'][provider_name]
+                self.api_tree.item(item, tags=('error',))
+                # 为特定字段添加error_field标签
+                for field_idx in error_fields:
+                    self.api_tree.set(item, field_idx, self.api_tree.item(item)['values'][field_idx])
+                    self.api_tree.item(item, tags=('error_field',))
+        
+        for item in self.models_tree.get_children():
+            model_name = self.models_tree.item(item)['values'][0]
+            if model_name in problematic_items['models']:
+                error_fields = problematic_items['models'][model_name]
+                self.models_tree.item(item, tags=('error',))
+                # 为特定字段添加error_field标签
+                for field_idx in error_fields:
+                    self.models_tree.set(item, field_idx, self.models_tree.item(item)['values'][field_idx])
+                    self.models_tree.item(item, tags=('error_field',))
+        
+        for item in self.tasks_tree.get_children():
+            task_name = self.tasks_tree.item(item)['values'][0]
+            if task_name in problematic_items['tasks']:
+                error_fields = problematic_items['tasks'][task_name]
+                self.tasks_tree.item(item, tags=('error',))
+                # 为特定字段添加error_field标签
+                for field_idx in error_fields:
+                    self.tasks_tree.set(item, field_idx, self.tasks_tree.item(item)['values'][field_idx])
+                    self.tasks_tree.item(item, tags=('error_field',))
+        
+        if errors:
+            messagebox.showwarning("配置验证警告", "发现以下问题：\n" + "\n".join(errors))
+        
+        return len(errors) == 0
+    
     def update_ui(self):
         self.update_status()
-        # Clear all trees
+        
+        # 清空所有树视图
         for tree in [self.api_tree, self.models_tree, self.tasks_tree]:
             for item in tree.get_children():
                 tree.delete(item)
         
-        # Update API providers
+        # 更新API提供商
         if "api_providers" in self.config_data:
             for provider in self.config_data["api_providers"]:
-                self.api_tree.insert("", tk.END, values=(
-                    provider.get("name", ""),
-                    provider.get("base_url", ""),
-                    provider.get("client_type", "openai")
-                ))
+                name = provider.get("name", "")
+                base_url = provider.get("base_url", "")
+                client_type = provider.get("client_type", "openai")
+                
+                item = self.api_tree.insert("", tk.END, values=(name, base_url, client_type))
         
-        # Update models
+        # 更新模型
         if "models" in self.config_data:
             for model in self.config_data["models"]:
-                self.models_tree.insert("", tk.END, values=(
-                    model.get("name", ""),
-                    model.get("model_identifier", ""),
-                    model.get("api_provider", ""),
-                    model.get("price_in", 0),
-                    model.get("price_out", 0)
+                name = model.get("name", "")
+                identifier = model.get("model_identifier", "")
+                provider = model.get("api_provider", "")
+                price_in = model.get("price_in", 0)
+                price_out = model.get("price_out", 0)
+                
+                item = self.models_tree.insert("", tk.END, values=(
+                    name, identifier, provider, price_in, price_out
                 ))
         
-        # Update model tasks with proper model list handling
+        # 更新模型任务
         if "model_task_config" in self.config_data:
             for task_name, task_config in self.config_data["model_task_config"].items():
                 model_list = task_config.get("model_list", [])
@@ -239,14 +427,20 @@ class ConfigManager:
                 models = ", ".join(model_list)
                 temp = task_config.get("temperature", "")
                 tokens = task_config.get("max_tokens", "")
-                self.tasks_tree.insert("", tk.END, values=(task_name, models, temp, tokens))
+                
+                item = self.tasks_tree.insert("", tk.END, values=(
+                    task_name, models, temp, tokens
+                ))
+        
+        # 在更新完UI后进行配置验证和错误高亮
+        self.validate_config()
     
     def add_api_provider(self):
-        self.edit_api_provider(None)
+        self.edit_api_provider(is_new=True)
     
-    def edit_api_provider(self, item=None):
-        # If called from button click, get selected item
-        if item is None:
+    def edit_api_provider(self, item=None, is_new=False):
+        # If called from edit button, get selected item
+        if not is_new and item is None:
             selected = self.api_tree.selection()
             if not selected:
                 messagebox.showwarning("警告", "请选择要编辑的提供商")
@@ -345,11 +539,11 @@ class ConfigManager:
             self.update_ui()
     
     def add_model(self):
-        self.edit_model(None)
+        self.edit_model(is_new=True)
     
-    def edit_model(self, item=None):
-        # If called from button click, get selected item
-        if item is None:
+    def edit_model(self, item=None, is_new=False):
+        # If called from edit button, get selected item
+        if not is_new and item is None:
             selected = self.models_tree.selection()
             if not selected:
                 messagebox.showwarning("警告", "请选择要编辑的模型")
@@ -426,10 +620,11 @@ class ConfigManager:
         # Bind key events for basic syntax highlighting
         extra_params_text.bind("<KeyRelease>", lambda e: self.highlight_toml(extra_params_text))
         
-        # Populate fields from config data
-        model_name = self.models_tree.item(item, "values")[0]
-        for model in self.config_data.get("models", []):
-            if model["name"] == model_name:
+        # Populate fields from config data if editing existing model
+        if item and not is_new:
+            model_name = self.models_tree.item(item, "values")[0]
+            for model in self.config_data.get("models", []):
+                if model["name"] == model_name:
                     name_entry.insert(0, model.get("name", ""))
                     id_entry.insert(0, model.get("model_identifier", ""))
                     provider_var.set(model.get("api_provider", ""))
@@ -545,18 +740,6 @@ class ConfigManager:
 enable_thinking = false  # 禁用思考
 timeout = 30  # 超时时间(秒)
 retry = 2  # 重试次数
-
-[advanced]
-mode = "fast"
-priority = 1
-
-[[items]]
-name = "item1"
-value = 10
-
-[[items]]
-name = "item2"
-value = 20
 """
         text_widget.delete("1.0", tk.END)
         text_widget.insert("1.0", example)
