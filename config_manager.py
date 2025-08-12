@@ -106,8 +106,9 @@ class ConfigManager:
         self.api_tree.heading("base_url", text="基础URL")
         self.api_tree.heading("client_type", text="客户端类型")
         # 配置错误标签样式
-        self.api_tree.tag_configure('error', foreground='red')
-        self.api_tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
+        self.api_tree.tag_configure('error', foreground='red')  # 整行标红
+        self.api_tree.tag_configure('error_field', background='#FFE0E0')  # 字段背景浅红
+        self.api_tree.tag_configure('error_value', foreground='red', background='#FFE0E0')  # 错误值标红+背景
         self.api_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.api_tree.bind("<Double-1>", lambda e: self.edit_api_provider())
         
@@ -128,8 +129,9 @@ class ConfigManager:
         self.models_tree.heading("price_in", text="输入价格")
         self.models_tree.heading("price_out", text="输出价格")
         # 配置错误标签样式
-        self.models_tree.tag_configure('error', foreground='red')
-        self.models_tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
+        self.models_tree.tag_configure('error', foreground='red')  # 整行标红
+        self.models_tree.tag_configure('error_field', background='#FFE0E0')  # 字段背景浅红
+        self.models_tree.tag_configure('error_value', foreground='red', background='#FFE0E0')  # 错误值标红+背景
         self.models_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.models_tree.bind("<Double-1>", lambda e: self.edit_model())
         
@@ -149,8 +151,9 @@ class ConfigManager:
         self.tasks_tree.heading("temperature", text="温度")
         self.tasks_tree.heading("max_tokens", text="最大Token数")
         # 配置错误标签样式
-        self.tasks_tree.tag_configure('error', foreground='red')
-        self.tasks_tree.tag_configure('error_field', background='#FFE0E0')  # 浅红色背景
+        self.tasks_tree.tag_configure('error', foreground='red')  # 整行标红
+        self.tasks_tree.tag_configure('error_field', background='#FFE0E0')  # 字段背景浅红
+        self.tasks_tree.tag_configure('error_value', foreground='red', background='#FFE0E0')  # 错误值标红+背景
         self.tasks_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         self.tasks_tree.bind("<Double-1>", lambda e: self.edit_task())
         
@@ -329,28 +332,48 @@ class ConfigManager:
             
             # 检查模型列表
             invalid_models = []
+            models_str = ", ".join(model_list)  # 当前显示的模型列表字符串
             for model_name in model_list:
                 if model_name not in model_info:
                     invalid_models.append(model_name)
             
             if invalid_models:
                 error_fields.append(1)  # models列索引
+                # 为每个无效模型存储其在字符串中的位置
+                problematic_items['tasks'][task_name] = {
+                    'fields': error_fields,
+                    'invalid_models': invalid_models,
+                    'models_str': models_str
+                }
                 errors.append(f"任务 '{task_name}' 使用了不存在的模型: {', '.join(invalid_models)}")
             
             # 检查temperature值
             temp = task_config.get("temperature")
             if temp is not None and not isinstance(temp, (int, float)):
                 error_fields.append(2)  # temperature列索引
+                if task_name not in problematic_items['tasks']:
+                    problematic_items['tasks'][task_name] = {
+                        'fields': error_fields,
+                        'invalid_temp': str(temp)
+                    }
+                else:
+                    problematic_items['tasks'][task_name]['fields'] = error_fields
+                    problematic_items['tasks'][task_name]['invalid_temp'] = str(temp)
                 errors.append(f"任务 '{task_name}' 的temperature值必须是数字")
             
             # 检查max_tokens值
             tokens = task_config.get("max_tokens")
             if tokens is not None and (not isinstance(tokens, int) or tokens < 1 or tokens > 8000):
                 error_fields.append(3)  # max_tokens列索引
+                if task_name not in problematic_items['tasks']:
+                    problematic_items['tasks'][task_name] = {
+                        'fields': error_fields,
+                        'invalid_tokens': str(tokens)
+                    }
+                else:
+                    problematic_items['tasks'][task_name]['fields'] = error_fields
+                    problematic_items['tasks'][task_name]['invalid_tokens'] = str(tokens)
                 errors.append(f"任务 '{task_name}' 的max_tokens值无效 (应在1-8000之间)")
-            
-            if error_fields:
-                problematic_items['tasks'][task_name] = error_fields
         
         # 高亮有问题的项目
         for item in self.api_tree.get_children():
@@ -376,12 +399,30 @@ class ConfigManager:
         for item in self.tasks_tree.get_children():
             task_name = self.tasks_tree.item(item)['values'][0]
             if task_name in problematic_items['tasks']:
-                error_fields = problematic_items['tasks'][task_name]
+                task_info = problematic_items['tasks'][task_name]
+                error_fields = task_info.get('fields', [])
                 self.tasks_tree.item(item, tags=('error',))
-                # 为特定字段添加error_field标签
-                for field_idx in error_fields:
-                    self.tasks_tree.set(item, field_idx, self.tasks_tree.item(item)['values'][field_idx])
-                    self.tasks_tree.item(item, tags=('error_field',))
+                
+                # 处理模型列表中的错误
+                if 'invalid_models' in task_info:
+                    models_str = task_info['models_str']
+                    invalid_models = task_info['invalid_models']
+                    values = list(self.tasks_tree.item(item)['values'])
+                    # 标记每个无效的模型名称
+                    for invalid_model in invalid_models:
+                        if invalid_model in models_str:
+                            self.tasks_tree.set(item, 1, models_str)
+                            self.tasks_tree.item(item, tags=('error', 'error_value'))
+                
+                # 处理temperature值错误
+                if 'invalid_temp' in task_info:
+                    self.tasks_tree.set(item, 2, task_info['invalid_temp'])
+                    self.tasks_tree.item(item, tags=('error', 'error_value'))
+                
+                # 处理max_tokens值错误
+                if 'invalid_tokens' in task_info:
+                    self.tasks_tree.set(item, 3, task_info['invalid_tokens'])
+                    self.tasks_tree.item(item, tags=('error', 'error_value'))
         
         if errors:
             messagebox.showwarning("配置验证警告", "发现以下问题：\n" + "\n".join(errors))
@@ -738,8 +779,7 @@ class ConfigManager:
         """Insert example TOML for extra params"""
         example = """# 示例额外参数配置
 enable_thinking = false  # 禁用思考
-timeout = 30  # 超时时间(秒)
-retry = 2  # 重试次数
+thinking_budget = 256  # 最大思考token
 """
         text_widget.delete("1.0", tk.END)
         text_widget.insert("1.0", example)
